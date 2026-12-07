@@ -7,10 +7,10 @@
   "scripts": {
     "dev": "node scripts/configure.js && wrangler dev",
     "test": "node --test test/*.test.js",
-    "check": "node --check src/index.js && node --check src/interactions.js && node --check src/reminders.js",
+    "check": "for f in src/*.js scripts/*.js; do node --check \"$f\" || exit 1; done",
     "deploy": "node scripts/configure.js && wrangler deploy",
-    "setup": "node scripts/setup-discord.js",
-    "assets": "python scripts/build-assets.py",
+    "setup": "node scripts/setup.js",
+    "assets": "python3 scripts/build-assets.py",
     "configure": "node scripts/configure.js"
   },
   "engines": {
