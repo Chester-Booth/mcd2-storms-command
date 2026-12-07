@@ -1,83 +1,48 @@
 import { discord } from './discord.js';
 
 export const SOURCE = 'https://www.dungeons.tools/2/soul-storm';
+export const SYNC_INTERVAL = 6 * 3600000;
 
-// Normalise source seconds to milliseconds and reject changes we cannot safely interpret.
+// Validate upstream storm JSON and convert durations from seconds to milliseconds.
 export function validateSchedule(value) {
-  if (!value || typeof value !== 'object') throw new Error('Missing storm schedule');
-  const epoch = Date.parse(value.epochUtc);
-  const { durationSeconds: duration, cadenceSeconds: cadence, areas } = value;
-  if (!Number.isFinite(epoch) || !Number.isInteger(duration) || !Number.isInteger(cadence)
-      || cadence < 60 || cadence > 86400 || duration < 1 || duration > cadence
-      || !Array.isArray(areas) || areas.length < 1 || areas.length > 25) {
-    throw new Error('Unrecognised storm schedule');
-  }
-  const cleaned = areas.map(area => {
-    if (typeof area.name !== 'string' || !area.name.trim() || area.name.length > 80
-        || typeof area.href !== 'string' || !/^\/2\/locations\/[a-z0-9-]+$/.test(area.href)) {
-      throw new Error('Unrecognised storm region');
-    }
-    return { name: area.name, id: area.href.split('/').at(-1) };
+  const epoch = Date.parse(value?.epochUtc), { durationSeconds: dur, cadenceSeconds: cad, areas } = value ?? {};
+  if (!Number.isFinite(epoch) || !Number.isInteger(dur) || !Number.isInteger(cad) || cad < 60 || cad > 86400 || dur < 1 || dur > cad || !Array.isArray(areas) || areas.length < 1 || areas.length > 25) throw new Error('Unrecognised storm schedule');
+  const cleaned = areas.map(a => {
+    if (typeof a.name !== 'string' || !a.name.trim() || a.name.length > 80 || typeof a.href !== 'string' || !/^\/2\/locations\/[a-z0-9-]+$/.test(a.href)) throw new Error('Unrecognised storm region');
+    return { name: a.name, id: a.href.split('/').at(-1) };
   });
   if (new Set(cleaned.map(x => x.id)).size !== cleaned.length) throw new Error('Duplicate storm regions');
-  return { epoch, duration: duration * 1000, cadence: cadence * 1000, areas: cleaned };
+  return { epoch, duration: dur * 1000, cadence: cad * 1000, areas: cleaned };
 }
 
-// Next.js streams the page props as JSON strings. Read them as data, never execute page scripts.
+// Extract the storm schedule from Next.js flight payloads without executing scripts.
 export function parseSchedule(html) {
-  const streams = [];
-  for (const match of html.matchAll(/self\.__next_f\.push\((\[[\s\S]*?\])\)<\/script>/g)) {
-    try {
-      const chunk = JSON.parse(match[1]);
-      if (typeof chunk[1] === 'string') streams.push(chunk[1]);
-    } catch { /* Ignore non-data scripts. */ }
+  let data = '', lastError = new Error('Storm data missing from dungeons.tools');
+  for (const m of html.matchAll(/self\.__next_f\.push\((\[[\s\S]*?\])\)<\/script>/g)) {
+    try { const c = JSON.parse(m[1]); if (typeof c[1] === 'string') data += c[1]; } catch {}
   }
-  const data = streams.join('');
-  const start = data.indexOf('"storm":');
-  if (start < 0) throw new Error('Storm data missing from dungeons.tools');
-  const offset = data.indexOf('{', start);
-  let depth = 0, quoted = false, escaped = false;
-  for (let i = offset; i < data.length; i++) {
-    const char = data[i];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') quoted = true;
-    else if (char === '{') depth++;
-    else if (char === '}' && --depth === 0) return validateSchedule(JSON.parse(data.slice(offset, i + 1)));
+  for (const m of data.matchAll(/"storm":(\{[^{}]*"areas":\[(?:\{[^{}]*\},?)*\][^{}]*\})/g)) {
+    try { return validateSchedule(JSON.parse(m[1])); } catch (err) { lastError = err; }
   }
-  throw new Error('Incomplete storm data');
+  throw lastError;
 }
 
-export function stormAt(schedule, index) {
-  const area = schedule.areas[((index % schedule.areas.length) + schedule.areas.length) % schedule.areas.length];
-  const start = schedule.epoch + index * schedule.cadence;
-  return { area, index, start, end: start + schedule.duration };
-}
+export const stormAt = (s, i) => ({ area: s.areas[((i % s.areas.length) + s.areas.length) % s.areas.length], index: i, start: s.epoch + i * s.cadence, end: s.epoch + i * s.cadence + s.duration });
 
-// A location repeats once per full rotation, anchored to its original position.
-export function locationSchedule(schedule, location) {
-  if (!location) return schedule;
-  const index = schedule.areas.findIndex(area => area.id === location);
-  if (index < 0) throw new Error('That location is no longer in the storm rotation. Choose a current region.');
-  return { ...schedule, epoch: schedule.epoch + index * schedule.cadence,
-    cadence: schedule.cadence * schedule.areas.length, areas: [schedule.areas[index]] };
-}
-
+// Return the active storm (if any) and next seven storms, optionally filtered to one region.
 export function snapshot(schedule, now, location = null) {
-  schedule = locationSchedule(schedule, location);
-  const index = Math.floor((now - schedule.epoch) / schedule.cadence);
-  const latest = stormAt(schedule, index);
-  return {
-    current: now >= schedule.epoch && now < latest.end ? latest : null,
-    upcoming: Array.from({ length: 7 }, (_, i) => stormAt(schedule, Math.max(0, index + 1) + i)),
-  };
+  if (location) {
+    const i = schedule.areas.findIndex(a => a.id === location);
+    if (i < 0) throw new Error('That location is no longer in the storm rotation. Choose a current region');
+    schedule = { ...schedule, epoch: schedule.epoch + i * schedule.cadence, cadence: schedule.cadence * schedule.areas.length, areas: [schedule.areas[i]] };
+  }
+  const index = Math.floor((now - schedule.epoch) / schedule.cadence), latest = stormAt(schedule, index);
+  return { current: now >= schedule.epoch && now < latest.end ? latest : null, upcoming: Array.from({ length: 7 }, (_, i) => stormAt(schedule, Math.max(0, index + 1) + i)) };
 }
 
-// Return the first matching start strictly after this instant, excluding an already active storm.
+// Return the first matching storm starting strictly after the given timestamp.
 export function nextStorm(schedule, after, location = null) {
-  if (location && !schedule.areas.some(area => area.id === location)) return null;
+  if (location && !schedule.areas.some(a => a.id === location)) return null;
   let index = Math.max(0, Math.floor((after - schedule.epoch) / schedule.cadence) + 1);
   for (let i = 0; i < schedule.areas.length; i++, index++) {
     const storm = stormAt(schedule, index);
@@ -86,109 +51,50 @@ export function nextStorm(schedule, after, location = null) {
   return null;
 }
 
-// Skip starts too close to give the requested notice. next_at always stores the notification time.
-export function nextReminder(schedule, after, location, beforeMinutes = 0) {
-  const event = nextStorm(schedule, after + beforeMinutes * 60000, location);
-  return event ? { ...event, notifyAt: event.start - beforeMinutes * 60000 } : null;
-}
+export const nextReminder = (schedule, after, location, before = 0) => {
+  const ev = nextStorm(schedule, after + before * 60000, location);
+  return ev ? { ...ev, notifyAt: ev.start - before * 60000 } : null;
+};
 
+// Load the cached schedule from D1, self-seeding once on a fresh database.
 export async function readSchedule(env) {
-  const row = await env.DB.prepare('SELECT * FROM schedule WHERE id = 1').first();
-  if (!row) throw new Error('The storm schedule is unavailable. I will check for it hourly until it returns.');
+  let row = await env.DB.prepare('SELECT * FROM schedule WHERE id = 1').first();
+  if (!row) { await syncSchedule(env, Date.now(), true); row = await env.DB.prepare('SELECT * FROM schedule WHERE id = 1').first(); }
+  if (!row) throw new Error('The storm schedule is unavailable. I will check again hourly until it returns');
   return { ...row, schedule: JSON.parse(row.data) };
 }
 
-// Skip a lead-time check already covered by the last attempt, including delayed cron runs.
-export function nextScheduleCheck(schedule, after) {
-  return nextStorm(schedule, after + 60000).start - 60000;
-}
-
-function cachedSchedule(row) {
-  try {
-    const schedule = JSON.parse(row.data);
-    if (Number.isFinite(schedule.epoch) && Number.isFinite(schedule.cadence) && schedule.cadence >= 60000
-        && Number.isFinite(schedule.duration) && schedule.duration > 0 && schedule.areas?.length) return schedule;
-  } catch { /* No usable cached rotation. Retry hourly. */ }
-  return null;
-}
-
-// Return whether reminders can use a cached schedule, even if the source refresh fails.
+// Refresh the cached schedule when due, reschedule active reminders in chunks on change, and alert once per outage.
 export async function syncSchedule(env, now = Date.now(), force = false) {
   const old = await env.DB.prepare('SELECT * FROM schedule WHERE id = 1').first();
-  const cached = cachedSchedule(old);
-  const state = await env.DB.prepare('SELECT * FROM sync_state WHERE id = 1').first();
-  const due = state?.next_check_at ?? (cached ? nextScheduleCheck(cached, old.attempted_at) : 0);
-  if (!force && now < due) return Boolean(cached);
-  await env.DB.prepare('INSERT OR IGNORE INTO sync_state(id,next_check_at) VALUES(1,?)').bind(due).run();
-  const nextCheck = cached ? nextScheduleCheck(cached, now) : now + 3600000;
-  // Advance the due time atomically so overlapping cron runs do not fetch the source twice.
-  const claimed = await env.DB.prepare('UPDATE sync_state SET next_check_at=? WHERE id=1 AND (next_check_at<=? OR ?=1) RETURNING id')
-    .bind(nextCheck, now, force ? 1 : 0).first();
-  if (!claimed) return Boolean(cached);
+  if (!force && old && now - old.attempted_at < SYNC_INTERVAL) return true;
+  if (!force && !old && new Date(now).getUTCMinutes() !== 0) return false;
   try {
-    const response = await fetch(SOURCE, {
-      headers: { 'User-Agent': 'SoulStormsDiscord/0.1 (+https://github.com/Chester-Booth/mcd2-storms-command)' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw new Error(`Schedule source returned ${response.status}`);
-    const reader = response.body.getReader();
-    const chunks = [];
-    let length = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > 2_000_000) { await reader.cancel(); throw new Error('Schedule page exceeds size limit'); }
-      chunks.push(value);
+    const res = await fetch(SOURCE, { headers: { 'User-Agent': 'SoulStormsDiscord/1.1 (+https://github.com/Chester-Booth/mcd2-storms-command)' }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error(`Schedule source returned ${res.status}`);
+    const html = await res.text();
+    if (html.length > 2_000_000) throw new Error('Schedule page exceeds size limit');
+    const schedule = parseSchedule(html), data = JSON.stringify(schedule), version = old?.data === data ? old.version : String(now);
+    await env.DB.prepare('INSERT INTO schedule (id, data, version, checked_at, attempted_at, last_error) VALUES (1, ?, ?, ?, ?, NULL) ON CONFLICT(id) DO UPDATE SET data=excluded.data, version=excluded.version, checked_at=excluded.checked_at, attempted_at=excluded.attempted_at, last_error=NULL').bind(data, version, now, now).run();
+    if (old && old.data !== data) {
+      const { results } = await env.DB.prepare("SELECT id, location, before_minutes FROM reminders WHERE status IN ('active','sending')").all();
+      const updates = results.map(r => {
+        const next = nextReminder(schedule, now, r.location, r.before_minutes);
+        return env.DB.prepare('UPDATE reminders SET next_at = ?, status = ?, lease_until = 0, last_error = ? WHERE id = ?').bind(next?.notifyAt ?? 0, next ? 'active' : 'failed', next ? null : 'This region is no longer in the storm rotation', r.id);
+      });
+      for (let i = 0; i < updates.length; i += 50) await env.DB.batch(updates.slice(i, i + 50));
+      console.log(JSON.stringify({ event: 'schedule_changed', version }));
     }
-    const bytes = new Uint8Array(length);
-    let position = 0;
-    for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.length; }
-    const schedule = parseSchedule(new TextDecoder().decode(bytes));
-    const data = JSON.stringify(schedule);
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
-    const version = Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('').slice(0, 16);
-    const statements = [];
-    if (old && old.version !== version) {
-      const { results } = await env.DB.prepare("SELECT id, location, before_minutes FROM reminders WHERE status IN ('active', 'sending')").all();
-      for (const reminder of results) {
-        const next = nextReminder(schedule, now, reminder.location, reminder.before_minutes);
-        statements.push(env.DB.prepare('UPDATE reminders SET next_at = ?, status = ?, lease_until = 0, last_error = ? WHERE id = ?')
-          .bind(next?.notifyAt ?? 0, next ? 'active' : 'failed', next ? null : 'This region is no longer in the storm rotation.', reminder.id));
-      }
-      console.log(JSON.stringify({ event: 'schedule_changed', previous: old.version, version }));
-    }
-    statements.push(env.DB.prepare(`INSERT INTO schedule (id, data, version, checked_at, attempted_at, last_error)
-      VALUES (1, ?, ?, ?, ?, NULL) ON CONFLICT(id) DO UPDATE SET data=excluded.data, version=excluded.version,
-      checked_at=excluded.checked_at, attempted_at=excluded.attempted_at, last_error=NULL`).bind(data, version, now, now));
-    statements.push(env.DB.prepare('UPDATE sync_state SET next_check_at=?, outage_alerted=0 WHERE id=1').bind(nextScheduleCheck(schedule, now)));
-    // Commit the new rotation and rescheduled reminders together. A successful sync rearms alerts.
-    await env.DB.batch(statements);
     return true;
   } catch (error) {
     console.error(JSON.stringify({ event: 'schedule_sync_failed', error: error.message }));
     if (old) await env.DB.prepare('UPDATE schedule SET attempted_at = ?, last_error = ? WHERE id = 1').bind(now, error.message).run();
-    await alertScheduleOutage(env, Boolean(cached));
-    return Boolean(cached);
-  }
-}
-
-
-// Persist alert suppression across Worker restarts; a later successful sync clears it.
-async function alertScheduleOutage(env, hasCachedSchedule) {
-  if (!env.DISCORD_OWNER_ID || !env.DISCORD_BOT_TOKEN) return;
-  const claimed = await env.DB.prepare('UPDATE sync_state SET outage_alerted=1 WHERE id=1 AND outage_alerted=0 RETURNING id').first();
-  if (!claimed) return;
-  try {
-    const channel = await discord(env, '/users/@me/channels', { recipient_id: env.DISCORD_OWNER_ID });
-    await discord(env, `/channels/${channel.id}/messages`, {
-      content: "I couldn't read a valid Soul Storm schedule from dungeons.tools. " + (hasCachedSchedule
-        ? "I'm keeping the last known rotation and will check again before the next predicted storm."
-        : "Storm tracking is unavailable. I'll check again in an hour.") + " I won't repeat this alert until a sync succeeds and another outage occurs",
-      allowed_mentions: { parse: [] },
-    });
-  } catch (error) {
-    await env.DB.prepare('UPDATE sync_state SET outage_alerted=0 WHERE id=1').run();
-    console.error(JSON.stringify({ event: 'schedule_alert_failed', error: error.message }));
+    if (env.DISCORD_OWNER_ID && env.DISCORD_BOT_TOKEN && !old?.last_error) {
+      try {
+        const dm = await discord(env, '/users/@me/channels', { recipient_id: env.DISCORD_OWNER_ID });
+        await discord(env, `/channels/${dm.id}/messages`, { content: `Could not read a valid Soul Storm schedule from dungeons.tools. ${old ? 'Keeping the last known rotation and retrying in 6 hours' : 'Storm tracking is unavailable and will retry in an hour'}`, allowed_mentions: { parse: [] } });
+      } catch (err) { console.error(JSON.stringify({ event: 'schedule_alert_failed', error: err.message })); }
+    }
+    return Boolean(old?.data);
   }
 }

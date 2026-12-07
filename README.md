@@ -22,20 +22,21 @@ A Discord bot to view Minecraft Dungeons II's [Soul Storms](https://minecraft.wi
 /storm reminders
 ```
 
-Settings are per-user and reminders arrive by DM or as a ping in a channel (defaults to dm or current channel).
+Settings are per-user. Reminders default to DMs, or ping you in a server channel when `where:Channel` or `channel:` is chosen.
+
 ## Deployment
 
-Uses Node.js 22+, Wrangler, Cloudflare and a Discord application
+Uses Node.js 22+, Wrangler, Cloudflare and a Discord application.
 
-1. fill in the .env using .env.example, creating D1 database (`wrangler d1 create mcd2-storms`) and Discord Application as needed.
-2. `npm run configure` to create the Wrangler config file
-3. Create the database tables using `wrangler d1 migrations apply DB --remote`
-4. `npm run deploy`
-5. `node scripts/seed-schedule.js` load the first schedule into database
-6. `npm run setup` update credentials, upload application emojis, register commands and generate invite link
-7. set Discord application's Interaction Endpoint URL to `https://YOUR-WORKER-URL/interactions`
+1. Fill in `.env` using `.env.example`, creating a D1 database (`wrangler d1 create mcd2-storms`) and Discord application as needed.
+2. `npm run configure` to generate `wrangler.jsonc`.
+3. `wrangler d1 migrations apply DB --remote` to create the database tables.
+4. `npm run deploy` (the schedule self-seeds on the first cron tick or command).
+5. `npm run setup` to upload Worker secrets, upload application emojis, and register slash commands.
+6. Set the Discord application's Interaction Endpoint URL to `https://YOUR-WORKER-URL/interactions`.
 
 ### Updates
+
 ```sh
 npm test
 npm run check
