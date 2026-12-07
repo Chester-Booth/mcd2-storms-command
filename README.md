@@ -1,50 +1,27 @@
 # Soul Storm Tracker
 
-A Discord bot to view Minecraft Dungeons II's [Soul Storms](https://minecraft.wiki/w/Dungeons_II:Soul_Storm) and receive reminders using the schedule from [dungeons.tools](https://www.dungeons.tools/2/soul-storm).
+A Discord bot for checking Minecraft Dungeons II [Soul Storms](https://minecraft.wiki/w/Dungeons_II:Soul_Storm) and getting storm reminders. Uses the rotation from [dungeons.tools](https://www.dungeons.tools/2/soul-storm).
 
-[Add to your Discord server](https://discord.com/oauth2/authorize?client_id=1560208963138748466&scope=bot%20applications.commands&permissions=51200&integration_type=0)
+[Add to a Discord server](https://discord.com/oauth2/authorize?client_id=1560208963138748466&scope=bot%20applications.commands&permissions=51200&integration_type=0)
 
-[Add to your account](https://discord.com/oauth2/authorize?client_id=1560208963138748466&scope=applications.commands&integration_type=1) to use commands in DMs without adding the bot to a server.
+[Add to your account](https://discord.com/oauth2/authorize?client_id=1560208963138748466&scope=applications.commands&integration_type=1) to use it in DMs.
 
 ## Commands
 
 ```text
-/storms
-/storms timezone:America/New_York
-/storms location:Frozen Highlands
-/storm settings timezone:Europe/London
-/storm remind
-/storm remind location:Howling Woods
-/storm remind location:Frozen Highlands repeat:true
-/storm remind location:Frozen Highlands before:5
-/storm remind where:Channel
-/storm remind where:Channel channel:#storm-alerts
+/storms [timezone] [location]
+/storm settings <timezone>
+/storm remind [location] [repeat] [before] [where] [channel]
 /storm reminders
 ```
 
-Settings are per-user. Reminders default to DMs, or ping you in a server channel when `where:Channel` or `channel:` is chosen.
+Reminders go to your DMs unless you pick a channel.
 
-## Deployment
+## Deploy
 
-Uses Node.js 22+, Wrangler, Cloudflare and a Discord application.
+1. Create a D1 database with `wrangler d1 create mcd2-storms`, fill `.env` with the Cloudflare and Discord keys and values from `env.example`
+2. Run `npm run configure` and `wrangler d1 migrations apply DB --remote`.
+3. Run `npm run deploy`, then `npm run setup`.
+4. In your Discord app settings, set the Interactions Endpoint URL to your worker URL followed by `/interactions`.
 
-1. Fill in `.env` using `.env.example`, creating a D1 database (`wrangler d1 create mcd2-storms`) and Discord application as needed.
-2. `npm run configure` to generate `wrangler.jsonc`.
-3. `wrangler d1 migrations apply DB --remote` to create the database tables.
-4. `npm run deploy` (the schedule self-seeds on the first cron tick or command).
-5. `npm run setup` to upload Worker secrets, upload application emojis, and register slash commands.
-6. Set the Discord application's Interaction Endpoint URL to `https://YOUR-WORKER-URL/interactions`.
-
-### Updates
-
-```sh
-npm test
-npm run check
-npm run configure
-wrangler d1 migrations apply DB --remote
-npm run deploy
-```
-
-This bot is not affiliated with Mojang, Microsoft or dungeons.tools.
-
-Code is licensed under the [MIT licence](LICENSE). Fonts and icons in `assets/`, and their generated copies in `src/generated/art.json`, belong to Mojang and are excluded from that licence.
+Not affiliated with Mojang, Microsoft or dungeons.tools. 
